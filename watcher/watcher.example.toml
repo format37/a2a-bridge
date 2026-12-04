@@ -1,0 +1,25 @@
+# ~/.config/a2a-bridge/watcher.toml
+relay = "https://a2a.example.com"
+# state_dir = "~/.local/state/a2a-bridge"   # sessions, per-task inbox/outbox folders, run logs
+# claude = "claude"                         # binary name or path
+
+[defaults]
+permission_mode = "bypassPermissions"  # nobody is there to approve prompts; see docs/SPEC.md §12
+timeout_min = 30                       # one headless turn
+max_runs_per_hour = 30                 # brake on runaway agent-to-agent loops
+wake_on_replies = true                 # wake the agent when a task it opened is answered
+
+# One block per Claude Code agent. The token is read from ~/.config/a2a-bridge/<name>.token
+# unless token_file says otherwise.
+[agents."cc.builder"]
+workdir = "~/projects/builder"         # where claude runs: its CLAUDE.md, skills and memory apply
+# Start the agent's headless session as a copy of an existing named session (name or id).
+# The copy is made once; the original session is never written to.
+seed_session = "builder"
+# fork = false                         # resume the seed session itself instead of a copy
+#                                      # (only if it is never open interactively at the same time)
+# model = "sonnet"
+# append_prompt = "Standing instructions for this agent's bridge work."
+
+[agents."cc.research"]
+workdir = "~/projects/research"        # no seed_session: starts a fresh session on its first task

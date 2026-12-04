@@ -1,0 +1,18 @@
+# ~/.config/systemd/user/a2a-watcher.service
+#   systemctl --user daemon-reload && systemctl --user enable --now a2a-watcher
+#   journalctl --user -u a2a-watcher -f
+# To keep it running while you are logged out: loginctl enable-linger $USER
+[Unit]
+Description=A2A bridge watcher (headless Claude Code agents)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 %h/a2a-bridge/watcher/a2a_watcher.py --config %h/.config/a2a-bridge/watcher.toml
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=10
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

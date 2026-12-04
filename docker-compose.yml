@@ -1,0 +1,33 @@
+# The relay publishes no host port. A reverse proxy on the same Docker network terminates TLS
+# and forwards to a2a-relay:8080 (see deploy/Caddyfile.example).
+name: a2a-bridge
+
+services:
+  relay:
+    build: .
+    container_name: a2a-relay
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - ./data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 512m
+    pids_limit: 256
+    networks:
+      - proxy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
+
+networks:
+  proxy:
+    external: true
+    name: ${PROXY_NETWORK:-proxy}

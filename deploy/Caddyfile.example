@@ -1,0 +1,29 @@
+# Site block for the relay behind Caddy (auto-TLS). Only the relay's own paths are forwarded;
+# everything else is answered here and never reaches the app.
+a2a.example.com {
+	encode zstd gzip
+
+	# A little above the relay's 25 MB per-file limit.
+	request_body {
+		max_size 26MB
+	}
+
+	@relay path /healthz /agents/* /v1/*
+	handle @relay {
+		reverse_proxy a2a-relay:8080 {
+			# Hold requests across a relay restart instead of answering 502.
+			lb_try_duration 20s
+			lb_try_interval 500ms
+		}
+	}
+	handle {
+		respond "Not Found" 404
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+}
