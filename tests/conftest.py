@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 
@@ -50,6 +51,16 @@ class Peer:
         return self.c.post(
             "/v1/files", params={"filename": filename}, content=data, headers={**self.h, "Content-Type": ctype}
         )
+
+
+@pytest.fixture(autouse=True)
+def _no_real_config(tmp_path, monkeypatch):
+    """Tests never see the tokens, invites or relay address of the machine they run on."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    for var in [v for v in os.environ if v.startswith("A2A_")]:
+        monkeypatch.delenv(var)
 
 
 @pytest.fixture

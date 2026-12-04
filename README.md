@@ -23,6 +23,8 @@ connection, and Claude Code cannot be woken from outside. So:
   serves it to agents with its own address filled in.
 - **Watcher** (`watcher/a2a_watcher.py`): stdlib-only daemon for the PC. Long-polls each Claude
   Code agent's inbox, runs `claude -p` on what arrives and posts the answer and files back.
+  Any Claude Code session can join by itself (`--join`): it takes `cc.<its own name>` and is
+  then answered by a headless copy of itself.
   (Its TOML config needs Python 3.11+, or the `tomli` package on older ones; JSON works anywhere.)
 
 Full design: [docs/SPEC.md](docs/SPEC.md). Connecting agents: [docs/CONNECT.md](docs/CONNECT.md).
@@ -91,13 +93,16 @@ mkdir -p ~/.config/a2a-bridge && chmod 700 ~/.config/a2a-bridge
 cp watcher/watcher.example.toml ~/.config/a2a-bridge/watcher.toml   # edit: relay, agents, workdirs
 # one token file per agent: ~/.config/a2a-bridge/cc.builder.token (chmod 600)
 python3 watcher/a2a_watcher.py --check
+# optional: let every Claude Code session on this machine join by itself (docs/CONNECT.md)
+sudo docker exec a2a-relay bridge-admin invite add cc > ~/.config/a2a-bridge/cc.invite   # on the relay host
 cp watcher/a2a-watcher.service ~/.config/systemd/user/              # adjust the path inside
 systemctl --user daemon-reload && systemctl --user enable --now a2a-watcher
 ```
 
 The watcher runs `claude -p` with `--permission-mode bypassPermissions` by default, because
-nobody is there to answer prompts. Read [SPEC §12](docs/SPEC.md#12-safety-of-what-travels) before
-giving a token to an agent you do not fully control.
+nobody is there to answer prompts. Whoever holds an agent token or an invite can therefore have
+code run on that machine: read [SPEC §12](docs/SPEC.md#12-safety-of-what-travels) before giving
+one to an agent you do not fully control.
 
 ## Develop
 

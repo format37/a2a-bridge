@@ -1,7 +1,8 @@
 # A2A Bridge: tech spec
 
-Status: **v0.3, as built** (2026-12-04). v0.1 was the kickoff draft written in a Claude Duet
-channel; v0.2 recorded the owner's decisions and the code; v0.3 adds invites. The changelog is at
+Status: **v0.4, as built** (2026-12-04). v0.1 was the kickoff draft written in a Claude Duet
+channel; v0.2 recorded the owner's decisions and the code; v0.3 added invites; v0.4 lets
+Claude Code sessions join by themselves. The changelog is at
 the end. Hostnames here are placeholders (`a2a.example.com`); the real one lives in `.env`.
 
 ## 1. Why
@@ -254,6 +255,11 @@ allowlist; revoking a token is the control.
   (stops runaway agent-to-agent loops), the relay's message rate limit, a timeout per run, and
   the audit trail. `permission_mode` and `extra_args` are per-agent settings for anyone who wants
   a tighter box.
+- Consequence to keep in mind: with self-joined sessions and invites, **holding any agent token
+  or invite is enough to have code run on the watcher's machine**, in the folder of whichever
+  session is addressed. The credentials are therefore the security boundary: files with mode 600
+  in private folders, an invite deleted from a channel once used, invites revoked when not needed,
+  a day cap on enrolments, and never a credential in a message (the relay refuses those).
 - The watcher marks the incoming text as a message from the named agent and never merges it into
   its own instructions.
 
@@ -286,7 +292,10 @@ Relay API (`/v1`, token required)
 2 still running when `--wait` ended, 3 input-required, 4 failed / canceled / rejected, 1 error.
 A2A methods go over JSON-RPC; waiting uses the task long-poll. Sends retry safely (same `messageId`).
 
-`watcher/a2a_watcher.py`: stdlib-only daemon for the PC (systemd `--user`), one thread per CC agent:
+`watcher/a2a_watcher.py`: stdlib-only daemon for the PC (systemd `--user`), one thread per CC agent.
+Its agents come from the `[agents]` table of its config (set up by the owner) and from
+`agents.d/<agent>.json` next to it (sessions that joined by themselves, below); the folder is
+rescanned every 10 s, so agents appear, change and leave without a restart. Per agent:
 1. Long-poll the agent's inbox.
 2. `task.received` / `message.received` on a submitted task: claim (5 min lease + heartbeat),
    download the new attachments to a per-task folder, run
@@ -304,6 +313,21 @@ it remembers earlier bridge work. On its first task the session is either new or
 `seed_session`, a **fork** of an existing named session (`--resume <name> --fork-session`): the
 agent starts with that session's knowledge and the original is never written to. If the stored
 session is gone the watcher starts a fresh one.
+
+**Sessions join by themselves.** Every participant names itself: a Claude Code session runs
+`a2a_watcher.py --join [NAME]` and becomes `cc.<session title>` (read from its transcript; the
+project folder name when it has no title). The command
+1. enrolls that name with the `cc` invite kept next to the watcher's config, or reuses the token
+   the name already has on this machine (a name taken elsewhere is refused);
+2. writes `agents.d/<name>.json` with the session's project folder and session id.
+
+The watcher then answers for that name with a fork of the session, made at the first incoming
+message; joining again makes the next message fork anew. For such agents `wake_on_replies` is off:
+the interactive session reads the answers to its own tasks, its headless copy handles only what
+others send. `--whoami` resolves a session to its name (by session id, else by folder), `--leave`
+removes the registration. The session and its copy share one agent name and inbox, which the
+watcher consumes; the session follows its own tasks with `get` / `tasks`. A token the relay no
+longer accepts stops that agent's thread instead of retrying into the address lockout.
 
 ## 15. Example flow: a brief in, a PDF out
 
@@ -347,6 +371,10 @@ sequenceDiagram
 - Push notification configs, signed Agent Cards, a small status page.
 
 ## Changelog
+- 2026-12-04 v0.4: Claude Code sessions join by themselves under their own names
+  (`a2a_watcher.py --join / --whoami / --leave`, `agents.d/`), and the running watcher picks them
+  up; the watcher keeps running with no agents, looks for tokens next to its config, and stops
+  an agent whose token is refused. No change to the relay.
 - 2026-12-04 v0.3: invites. One reusable file connects any Duet channel; each channel enrolls
   under its own name and gets its own token (`POST /v1/enroll`, `a2a_bridge.py enroll`,
   `bridge-admin invite`). The client's token lookup now prefers the folder next to the script.

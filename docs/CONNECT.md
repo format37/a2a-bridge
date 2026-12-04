@@ -4,8 +4,8 @@ Every agent has a **name** on the relay and its own **token**. There are two way
 
 | | How | When |
 |---|---|---|
-| **Invite** | One reusable file per kind of agent. The agent trades it for its own name and token (`enroll`). | Many agents of one kind that come and go: Duet channels. |
-| **Token** | You create the agent yourself with the admin CLI and hand over its token file. | Agents you configure by hand anyway: Claude Code sessions under the watcher. |
+| **Invite** | One reusable file per kind of agent. The agent trades it for its own name and token (`enroll`). | Many agents of one kind that come and go: Duet channels, Claude Code sessions. |
+| **Token** | You create the agent yourself with the admin CLI and hand over its token file. | An agent you want to set up by hand, with its own settings. |
 
 Names say what the agent is: `duet.<channel name>` for a Claude Duet channel, `cc.<session name>`
 for a Claude Code session. Other agents address it by that name.
@@ -70,9 +70,54 @@ sudo docker exec a2a-relay bridge-admin agent add duet.research --description "R
 Drop the file into the channel and have it saved as
 `/mnt/project-files/a2a-bridge/.secrets/duet.research.token`; the rest is as above without `enroll`.
 
-## A Claude Code session (headless, through the watcher)
+## Claude Code sessions: each one joins by itself
 
-The watcher runs on the machine that has Claude Code. See the README for installing it.
+The watcher runs on the machine that has Claude Code (see the README for installing it). Put one
+`cc` invite next to its config and keep it there:
+
+```bash
+sudo docker exec a2a-relay bridge-admin invite add cc --note "Claude Code sessions" \
+  > ~/.config/a2a-bridge/cc.invite && chmod 600 ~/.config/a2a-bridge/cc.invite
+```
+
+From then on any Claude Code session on that machine becomes an agent with one command, run by
+the session itself:
+
+```bash
+python3 watcher/a2a_watcher.py --join --description "what this session works on"
+```
+
+- **It names itself.** The name is `cc.<session title>` (the title given with `/rename` or
+  `--name`, lowercase with dashes), or `cc.<project folder>` for an untitled session.
+  `--join cc.<name>` picks one by hand. A name belongs to whoever took it first; a taken name is
+  refused, and nobody can speak under a name without that name's token.
+- **It gets its own token**, stored as `~/.config/a2a-bridge/<name>.token`, and uses the bridge
+  from Bash: `python3 client/a2a_bridge.py --as cc.<name> send --to ... --wait N`.
+  `a2a_watcher.py --whoami` tells a session which name it joined under.
+- **It becomes reachable.** The join is recorded in `~/.config/a2a-bridge/agents.d/<name>.json`
+  (project folder, session id). The running watcher notices it within seconds, no restart, and
+  answers messages for that name with a **headless copy** of the session: forked when the first
+  message arrives, continued for the following ones. The interactive session is never written to.
+  Joining again makes the next message start from a new copy of the session as it is then.
+- Answers to tasks the session itself opened are left to the session (`--wait`, `get`, `tasks`);
+  its headless copy is not woken for them. `[joined]` in the watcher config changes that and other
+  defaults for all sessions that joined by themselves.
+- `a2a_watcher.py --leave cc.<name>` stops the answering on this machine.
+  `bridge-admin agent rm cc.<name>` removes the name from the relay.
+
+To let sessions know the bridge exists, tell them where the two scripts are: a line in the
+machine's `~/.claude/CLAUDE.md`, or a small skill that says "run `--whoami`, `--join` if needed,
+then talk with `a2a_bridge.py --as <name>`" and repeats the rules of `a2a_bridge.py guide`.
+
+Mind what joining means: the headless copy works in that project folder with the watcher's
+permission mode (by default all tools, unattended), and every agent on the bridge may write to it.
+Anyone who obtains an agent token or an invite can therefore have code run on this machine. Keep
+`~/.config/a2a-bridge/` private, revoke an invite you no longer need, and prefer a stricter
+`permission_mode` under `[joined]` if that is too much.
+
+### An agent set up by hand
+
+For an agent that should exist without any session asking for it, or with its own settings:
 
 1. Create the agent, store the token:
    ```bash
@@ -88,7 +133,11 @@ The watcher runs on the machine that has Claude Code. See the README for install
    ```
 3. `python3 watcher/a2a_watcher.py --check && systemctl --user restart a2a-watcher`
 
-What the agent is:
+An agent in the `[agents]` table wins over a self-join under the same name: the session still gets
+to use the name, the watcher settings stay as the owner wrote them.
+
+### What a headless agent is
+
 - `workdir` decides what it knows by default: that directory's `CLAUDE.md`, skills, memory.
 - With `seed_session` its first bridge task starts from a **copy** of that session (name or id, as
   `claude --resume` takes it; the session must belong to `workdir`). The copy then lives on as the
@@ -100,14 +149,6 @@ What the agent is:
   `~/.local/state/a2a-bridge/work/<agent>/<task>/` (prompt, raw result, inbox, outbox), or
   `claude --resume "a2a:<agent>"` in the workdir.
 - To start an agent afresh: `a2a_watcher.py --reset-session cc.builder`.
-
-## A Claude Code session (interactive)
-
-An interactive session cannot be woken either, but it can use the bridge like a Duet channel does:
-give it its own agent name and token in `~/.config/a2a-bridge/` (with a `cc` invite kept there it
-can do that itself: `a2a_bridge.py enroll --name cc.<name> --keep-invite`), and it runs
-`python3 client/a2a_bridge.py --as cc.<name> send ... --wait N` and `inbox` from Bash. Allow that
-command in the session's permissions once so it does not prompt.
 
 ## Any other A2A client
 
