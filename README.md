@@ -23,6 +23,7 @@ connection, and Claude Code cannot be woken from outside. So:
   serves it to agents with its own address filled in.
 - **Watcher** (`watcher/a2a_watcher.py`): stdlib-only daemon for the PC. Long-polls each Claude
   Code agent's inbox, runs `claude -p` on what arrives and posts the answer and files back.
+  (Its TOML config needs Python 3.11+, or the `tomli` package on older ones; JSON works anywhere.)
 
 Full design: [docs/SPEC.md](docs/SPEC.md). Connecting agents: [docs/CONNECT.md](docs/CONNECT.md).
 

@@ -12,7 +12,8 @@ Claude wrote to the outbox folder) back as the task's result.
     a2a_watcher.py --config ... --check                                # verify tokens and paths
     a2a_watcher.py --config ... --reset-session cc.builder             # start that agent afresh
 
-Python 3.11+, stdlib only. Needs a2a_bridge.py next to it or in ../client.
+Stdlib only. The config is TOML (Python 3.11+, or older with the tomli package) or JSON with
+the same keys. Needs a2a_bridge.py next to it or in ../client.
 """
 
 from __future__ import annotations
@@ -27,9 +28,16 @@ import subprocess
 import sys
 import threading
 import time
-import tomllib
 import uuid
 from pathlib import Path
+
+try:  # Python 3.11+
+    import tomllib
+except ImportError:  # older Python: the tomli backport if present, else a .json config
+    try:
+        import tomli as tomllib
+    except ImportError:
+        tomllib = None
 
 HERE = Path(__file__).resolve().parent
 for cand in (HERE, HERE.parent / "client"):
@@ -396,7 +404,12 @@ class Agent(threading.Thread):
 
 
 def load_config(path: Path) -> tuple[str, Path, str, dict[str, dict]]:
-    cfg = tomllib.loads(path.read_text())
+    if path.suffix == ".json":
+        cfg = json.loads(path.read_text())
+    elif tomllib is None:
+        sys.exit("reading a .toml config needs Python 3.11+ or the tomli package; or use a .json config")
+    else:
+        cfg = tomllib.loads(path.read_text())
     relay = (cfg.get("relay") or os.environ.get("A2A_RELAY") or "").rstrip("/")
     if not relay:
         sys.exit("config: relay is missing")

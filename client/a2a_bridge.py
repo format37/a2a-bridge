@@ -363,8 +363,9 @@ class Bridge:
     def download(self, ref, dest, filename=None):
         """Saves a bridge file (id or URL) into directory `dest` (or to that exact path)."""
         fid = self.file_id(ref)
+        as_dir = str(dest).endswith(("/", os.sep))  # a trailing slash means "into this directory"
         dest = Path(dest).expanduser()
-        if dest.is_dir() or str(dest).endswith(os.sep) or filename:
+        if dest.is_dir() or as_dir or filename:
             dest.mkdir(parents=True, exist_ok=True)
             name = filename or self._request("GET", "/v1/files/" + fid, query={"meta": 1})["filename"]
             name = name.replace("\\", "/").split("/")[-1] or fid

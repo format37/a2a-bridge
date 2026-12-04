@@ -101,6 +101,11 @@ def test_stdlib_client_end_to_end(live, tmp_path):
     saved = duet.download_all(done, tmp_path / "out")
     assert open(saved[0], "rb").read() == b"%PDF-1.7 cv"
 
+    # download targets: an existing or slash-terminated directory keeps the file's name, else exact path
+    fid = summary["artifacts"][0]["files"][0]["url"]
+    assert duet.download(fid, str(tmp_path / "new-dir") + "/") == str(tmp_path / "new-dir" / "CV.pdf")
+    assert duet.download(fid, tmp_path / "exact.bin") == str(tmp_path / "exact.bin")
+
     # the uploader can remove a file for good
     info = duet.upload(str(brief))
     assert duet.delete_file(info["id"]) == {"id": info["id"], "deleted": True}
