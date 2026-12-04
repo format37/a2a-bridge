@@ -406,3 +406,85 @@ def test_self_service_docs(duet):
     compile(src, "a2a_bridge.py", "exec")
     guide = duet.get("/v1/guide").text
     assert "duet.alpha" in guide and "http://testserver" in guide
+
+
+# ----------------------------------------------------------------- invites
+
+
+def enroll(client, invite, name, **extra):
+    return client.post("/v1/enroll", json={"name": name, **extra}, headers={"Authorization": f"Bearer {invite}"})
+
+
+def test_invite_enrolls_agents_with_their_own_tokens(client, bridge, cc):
+    invite_id, invite = bridge.add_invite("duet")
+    r = enroll(client, invite, "duet.research", description="reads papers")
+    assert r.status_code == 201
+    body = r.json()
+    assert body["name"] == "duet.research" and body["rpcUrl"].endswith("/agents/duet.research/rpc")
+    token = body["token"]
+    me = client.get("/v1/me", headers={"Authorization": f"Bearer {token}"}).json()
+    assert me["name"] == "duet.research" and me["description"] == "reads papers"
+    assert bridge.agent_origin("duet.research") == f"invite:{invite_id}"
+
+    # the same invite serves the next channel; each gets a different token
+    other = enroll(client, invite, "duet.travel").json()["token"]
+    assert other != token and other != invite
+    inv = bridge.list_invites()[0]
+    assert inv["uses"] == 2 and inv["agents"] == ["duet.research", "duet.travel"]
+
+    # a new agent works like any other
+    peer = {"Authorization": f"Bearer {token}", "A2A-Version": "1.0"}
+    msg = {"message": {"messageId": "e1", "role": "ROLE_USER", "parts": [{"text": "hello"}]}}
+    res = client.post("/agents/cc.beta/rpc", json={"jsonrpc": "2.0", "id": 1, "method": "SendMessage", "params": msg}, headers=peer)
+    assert res.json()["result"]["task"]["metadata"]["from"] == "duet.research"
+
+
+def test_invite_is_limited_to_its_kind_and_to_free_names(client, bridge, duet, cc):
+    _, invite = bridge.add_invite("duet")
+    assert enroll(client, invite, "cc.sneaky").status_code == 400  # another kind
+    assert enroll(client, invite, "Duet Research").status_code == 400  # not a valid name
+    assert enroll(client, invite, "duet.alpha").status_code == 409  # taken: no takeover
+    assert duet.get("/v1/me").status_code == 200  # and the owner of the name is untouched
+    assert enroll(client, invite, "duet.new", bogus=1).status_code == 400
+
+
+def test_invite_token_opens_nothing_else(client, bridge, duet, cc):
+    _, invite = bridge.add_invite("duet")
+    h = {"Authorization": f"Bearer {invite}"}
+    assert client.get("/v1/client/a2a_bridge.py", headers=h).status_code == 200  # bootstrap
+    for path in ("/v1/me", "/v1/agents", "/v1/inbox", "/v1/guide", "/v1/files", "/agents/duet.alpha/.well-known/agent-card.json"):
+        assert client.get(path, headers=h).status_code == 401, path
+    assert client.post("/agents/duet.alpha/rpc", json={}, headers=h).status_code == 401
+    # an agent token is not an invite
+    assert duet.post("/v1/enroll", {"name": "duet.clone"}).status_code == 403
+    # and an invite travelling in a message is refused like any credential
+    assert "credentials" in duet.send("cc.beta", f"join with {invite}")["error"]["message"]
+
+
+def test_invite_revocation_expiry_and_caps(client, bridge, tmp_path):
+    invite_id, invite = bridge.add_invite("duet")
+    assert enroll(client, invite, "duet.one").status_code == 201
+    bridge.revoke_invite(invite_id)
+    assert enroll(client, invite, "duet.two").status_code == 401
+    one = bridge.get_agent("duet.one")
+    assert one and not one["disabled"]  # agents it created keep working
+
+    _, single = bridge.add_invite("duet", max_uses=1)
+    assert enroll(client, single, "duet.three").status_code == 201
+    assert enroll(client, single, "duet.four").status_code == 401
+
+    expired_id, expired = bridge.add_invite("duet", days=1)
+    bridge.db.execute("UPDATE invites SET expires_at=? WHERE id=?", (time.time() - 1, expired_id))
+    assert enroll(client, expired, "duet.five").status_code == 401
+
+    app = create_app(Settings(base_url="http://testserver", data_dir=tmp_path / "cap", enrolls_per_day=2))
+    _, capped = app.state.bridge.add_invite("duet")
+    with TestClient(app) as c:
+        codes = [enroll(c, capped, f"duet.n{i}").status_code for i in range(3)]
+    assert codes == [201, 201, 429]
+
+
+def test_bad_invites_count_towards_lockout(client, settings):
+    for _ in range(settings.auth_fail_limit):
+        assert enroll(client, "a2a_inv_" + "x" * 43, "duet.x").status_code == 401
+    assert enroll(client, "a2a_inv_" + "x" * 43, "duet.x").status_code == 429

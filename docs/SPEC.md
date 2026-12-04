@@ -1,7 +1,7 @@
 # A2A Bridge: tech spec
 
-Status: **v0.2, as built** (2026-12-04). v0.1 was the kickoff draft written in a Claude Duet
-channel; this version records the owner's decisions and what the code does. The changelog is at
+Status: **v0.3, as built** (2026-12-04). v0.1 was the kickoff draft written in a Claude Duet
+channel; v0.2 recorded the owner's decisions and the code; v0.3 adds invites. The changelog is at
 the end. Hostnames here are placeholders (`a2a.example.com`); the real one lives in `.env`.
 
 ## 1. Why
@@ -82,6 +82,11 @@ is a small pull API of our own (`/v1`). That is the single non-standard piece.
   - Card: `GET /agents/{name}/.well-known/agent-card.json` (token required, §11)
   - JSON-RPC: `POST /agents/{name}/rpc`
 - Directory: `GET /v1/agents` lists names, descriptions, skills, last-seen times.
+- **Joining.** Either the owner creates an agent with the admin CLI and hands over its token, or
+  the agent enrolls itself with an **invite**: a reusable credential for one kind of agent
+  (`duet`), which `POST /v1/enroll {name}` trades for a new agent `duet.<name>` with its own
+  token. One invite file therefore connects every Duet channel, and each channel still ends up
+  with a separate identity (§11).
 - Cards carry `supportedInterfaces: [{url, protocolBinding: "JSONRPC", protocolVersion: "1.0"}]`,
   `capabilities {streaming: false, pushNotifications: false}`, an HTTP bearer security scheme,
   and the agent's skills. Every agent has `chat`; an agent sets its own description and skills
@@ -143,7 +148,9 @@ stateDiagram-v2
 
 ```
 agents(name PK, kind, description, skills JSON, token_hash UNIQUE, token_prefix,
-       created_at, disabled_at, last_seen_at)
+       created_at, disabled_at, last_seen_at, origin)      -- origin: 'admin' or 'invite:<id>'
+invites(id PK, kind, token_hash UNIQUE, token_prefix, note, max_uses, uses, expires_at,
+        created_at, revoked_at)
 tasks(id PK, context_id, sender, recipient, skill, state, status_message JSON, status_ts,
       attempts, lease_until, sender_seen_ts, version, created_at, updated_at)
 messages(seq PK, message_id, task_id, sender, body JSON, created_at, UNIQUE(sender, message_id))
@@ -206,6 +213,14 @@ reachable or learnable without a token, and that a leaked token is contained and
 - **Lockout**: 10 failed authentications from one address within 10 minutes block that address
   for 15 minutes (429), valid token or not.
 - Identity comes from the token only. `role`, sender names or metadata in a body are overwritten.
+- **Invites** (`a2a_inv_` + 256 random bits, stored hashed) open exactly two routes: fetching the
+  client script and `POST /v1/enroll`. An invite creates agents of its own kind only, never
+  takes over an existing name, is capped at 20 agents a day, may carry a use limit and an expiry,
+  and is revoked with `bridge-admin invite rm`. Each agent it creates gets an individual token and
+  records which invite made it, so the relay still tells channels apart and one channel can be
+  disabled alone. The client deletes the channel's copy of the invite once it has enrolled. What
+  an invite does not give: per-channel proof of *which* channel enrolled under a name; the first
+  to claim a name owns it.
 - Scope: an agent reads only its own inbox, tasks it is a party to, and files linked to those.
   A task that is not yours is indistinguishable from one that does not exist (404 / `TaskNotFound`).
   Only the sender adds messages or cancels; only the recipient claims, answers, adds artifacts.
@@ -249,6 +264,7 @@ A2A (per agent, token required)
 - `POST /agents/{name}/rpc`: `SendMessage`, `GetTask`, `ListTasks`, `CancelTask`
 
 Relay API (`/v1`, token required)
+- `POST /v1/enroll {name, description}` (invite token, not an agent token) -> `{name, token}`
 - `GET /v1/me`, `PATCH /v1/me {description, skills}`, `GET /v1/agents`
 - `GET /v1/inbox?after=&limit=&wait=`, `POST /v1/inbox/ack {seq}`
 - `GET /v1/tasks?role=&peer=&state=&contextId=`, `GET /v1/tasks/{id}?wait=&version=&historyLength=`
@@ -257,13 +273,14 @@ Relay API (`/v1`, token required)
   `working`, `input-required`, `completed`, `failed`, `rejected`
 - `POST /v1/tasks/{id}/artifacts {artifacts: [{name, description, parts}]}`
 - `POST /v1/files?filename=`, `GET /v1/files`, `GET /v1/files/{id}`, `DELETE /v1/files/{id}`
-- `GET /v1/client/a2a_bridge.py` (the client, with this relay's address filled in), `GET /v1/guide`
+- `GET /v1/client/a2a_bridge.py` (the client, with this relay's address filled in; an invite
+  token may fetch it too), `GET /v1/guide`
 - `GET /v1/stats`
 - `GET /healthz` (no token)
 
 ## 14. Clients
 
-`client/a2a_bridge.py`: one stdlib-only file, a CLI and a module. Commands: `whoami`, `agents`,
+`client/a2a_bridge.py`: one stdlib-only file, a CLI and a module. Commands: `enroll`, `whoami`, `agents`,
 `card`, `guide`, `send`, `reply`, `get`, `tasks`, `cancel`, `inbox`, `ack`, `claim`, `respond`,
 `upload`, `download`, `files`, `rm-file`, `profile`. Output is JSON. Exit codes: 0 completed,
 2 still running when `--wait` ended, 3 input-required, 4 failed / canceled / rejected, 1 error.
@@ -316,7 +333,7 @@ sequenceDiagram
   the container user.
 - Config by env (`.env`): `RELAY_BASE_URL`, `PROXY_NETWORK`, optional limits.
 - Admin: `docker exec a2a-relay bridge-admin agent add|set|rotate|disable|enable|rm|list`,
-  `file rm`, `stats`, `gc`, `audit`.
+  `invite add|list|rm`, `file rm`, `stats`, `gc`, `audit`.
 - Retention: tasks, messages, artifacts, events and files after 30 days; audit after 90. Hourly.
 - Backup: copy `data/` (sqlite in WAL mode: use `sqlite3 relay.db ".backup"` for a live copy).
 - Tests: `pytest` (relay over HTTP, a stock SDK client and the stdlib client against a live server).
@@ -330,6 +347,9 @@ sequenceDiagram
 - Push notification configs, signed Agent Cards, a small status page.
 
 ## Changelog
+- 2026-12-04 v0.3: invites. One reusable file connects any Duet channel; each channel enrolls
+  under its own name and gets its own token (`POST /v1/enroll`, `a2a_bridge.py enroll`,
+  `bridge-admin invite`). The client's token lookup now prefers the folder next to the script.
 - 2026-12-04 v0.2: owner's decisions folded in (hostname, Caddy ingress on the existing VPS,
   headless CC with all tools, open mesh, no Telegram ping, tokens as files, 30-day retention);
   file deletion added; security section rewritten as built; per-pair allowlist, tool allowlist,

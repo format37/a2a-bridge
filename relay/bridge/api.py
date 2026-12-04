@@ -56,6 +56,11 @@ class MeIn(Body):
     skills: list[dict[str, Any]] | None = None
 
 
+class EnrollIn(Body):
+    name: str
+    description: str | None = None
+
+
 def make_router(bridge: Bridge, settings: Settings, notifier: Notifier) -> APIRouter:
     r = APIRouter()
 
@@ -70,6 +75,22 @@ def make_router(bridge: Bridge, settings: Settings, notifier: Notifier) -> APIRo
             if left <= 0 or await request.is_disconnected():
                 return
             await notifier.wait(min(left, 5))
+
+    # -------------------------------------------------------------- enrolment
+
+    @r.post("/v1/enroll", status_code=201)
+    async def enroll(request: Request, body: EnrollIn) -> dict:
+        """Trades an invite for a new agent with its own token. The token is shown this once."""
+        invite = getattr(request.state, "invite", None)
+        if not invite:
+            raise BridgeError("forbidden", "enrolling takes an invite token, and you already are an agent")
+        token = bridge.enroll(invite["id"], body.name, body.description or "")
+        return {
+            "name": body.name,
+            "token": token,
+            "relay": settings.base_url,
+            "rpcUrl": f"{settings.base_url}/agents/{body.name}/rpc",
+        }
 
     # ---------------------------------------------------------------- identity
 

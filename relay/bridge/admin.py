@@ -55,6 +55,16 @@ def main(argv: list[str] | None = None) -> int:
         agent.add_parser(name, help=text).add_argument("name")
     agent.add_parser("list", help="list agents").add_argument("--all", action="store_true")
 
+    inv = sub.add_parser("invite", help="reusable invites: one file lets many agents enrol themselves")
+    inv = inv.add_subparsers(dest="sub", required=True)
+    a = inv.add_parser("add", help="create an invite for one kind of agent and print its token (once)")
+    a.add_argument("kind", help="agents it may create, e.g. 'duet' for duet.*")
+    a.add_argument("--uses", type=int, help="stop after this many agents (default: no limit)")
+    a.add_argument("--days", type=int, help="expire after this many days (default: never)")
+    a.add_argument("--note", default="")
+    inv.add_parser("list", help="invites and the agents each one created")
+    inv.add_parser("rm", help="revoke an invite (agents it created keep working)").add_argument("id")
+
     f = sub.add_parser("file", help="manage stored files").add_subparsers(dest="sub", required=True)
     f.add_parser("rm", help="delete a file's bytes for good").add_argument("id")
 
@@ -84,8 +94,29 @@ def main(argv: list[str] | None = None) -> int:
                     flag = " (disabled)" if ag["disabled"] else ""
                     print(
                         f"{ag['name']:<32} a2a_{bridge.agent_token_prefix(ag['name'])}…  "
-                        f"last seen {ag['lastSeenAt'] or 'never'}{flag}"
+                        f"last seen {ag['lastSeenAt'] or 'never':<24}  via {bridge.agent_origin(ag['name'])}{flag}"
                     )
+        elif args.cmd == "invite":
+            if args.sub == "add":
+                invite_id, token = bridge.add_invite(args.kind, args.uses, args.days, args.note)
+                print(token)
+                print(
+                    f"# Invite {invite_id}: whoever holds it can create {args.kind}.* agents. Shown once. "
+                    f"Revoke with: bridge-admin invite rm {invite_id}",
+                    file=sys.stderr,
+                )
+            elif args.sub == "list":
+                for i in bridge.list_invites():
+                    state = "revoked" if i["revoked"] else "live"
+                    limit = f"/{i['maxUses']}" if i["maxUses"] else ""
+                    print(
+                        f"{i['id']:<16} {i['kind']}.*  a2a_inv_{i['tokenPrefix']}…  {state}  "
+                        f"used {i['uses']}{limit}  expires {i['expiresAt'] or 'never'}  "
+                        f"agents: {', '.join(i['agents']) or '-'}"
+                    )
+            elif args.sub == "rm":
+                bridge.revoke_invite(args.id)
+                print(f"{args.id}: revoked")
         elif args.cmd == "file":
             print(json.dumps(bridge.delete_file(None, args.id)))
         elif args.cmd == "stats":

@@ -19,6 +19,8 @@ from .core import Bridge
 
 PUBLIC_PATHS = frozenset({"/healthz"})
 UPLOAD_PATH = "/v1/files"
+# All an invite token can do: fetch the client and trade itself for an agent's own token.
+INVITE_ROUTES = frozenset({("POST", "/v1/enroll"), ("GET", "/v1/client/a2a_bridge.py")})
 
 
 class IpGuard:
@@ -110,6 +112,10 @@ class AuthMiddleware:
         auth = headers.get("authorization", "")
         token = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
         agent = self.bridge.authenticate(token)
+        invite = None
+        if not agent and (method, path) in INVITE_ROUTES:
+            invite = self.bridge.authenticate_invite(token)
+            agent = f"invite:{invite['id']}" if invite else None
         if not agent:
             self.guard.fail(ip, now)
             self.bridge.audit(None, method, path, 401, ip, 0)
@@ -140,7 +146,10 @@ class AuthMiddleware:
                 )
                 return
 
-        scope.setdefault("state", {})["agent"] = agent
+        if invite:
+            scope.setdefault("state", {})["invite"] = invite
+        else:
+            scope.setdefault("state", {})["agent"] = agent
         seen: dict[str, int] = {}
 
         async def send_wrapper(message: Message) -> None:

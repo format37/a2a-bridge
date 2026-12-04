@@ -27,6 +27,9 @@ class Settings:
     requests_per_minute: int = 300
     sends_per_hour: int = 120
 
+    # How many agents one invite may create per day (a brake if an invite leaks)
+    enrolls_per_day: int = 20
+
     # Failed-auth lockout per client IP
     auth_fail_limit: int = 10
     auth_fail_window: int = 600
@@ -59,6 +62,7 @@ class Settings:
             max_inline_bytes=_int("MAX_INLINE_KB", 512) * 1024,
             requests_per_minute=_int("REQUESTS_PER_MINUTE", 300),
             sends_per_hour=_int("SENDS_PER_HOUR", 120),
+            enrolls_per_day=_int("ENROLLS_PER_DAY", 20),
             auth_fail_limit=_int("AUTH_FAIL_LIMIT", 10),
             auth_fail_window=_int("AUTH_FAIL_WINDOW", 600),
             auth_block_seconds=_int("AUTH_BLOCK_SECONDS", 900),

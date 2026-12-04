@@ -38,6 +38,8 @@ ALL_STATES = TERMINAL | {SUBMITTED, WORKING, INPUT_REQUIRED}
 
 NAME_RE = re.compile(r"^[a-z][a-z0-9]{1,15}\.[a-z0-9][a-z0-9-]{0,47}$")
 TOKEN_RE = re.compile(r"^a2a_[A-Za-z0-9_-]{43}$")
+INVITE_RE = re.compile(r"^a2a_inv_[A-Za-z0-9_-]{43}$")
+KIND_RE = re.compile(r"^[a-z][a-z0-9]{1,15}$")
 FILE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,128}$")
 
@@ -51,7 +53,7 @@ DEFAULT_SKILLS = [
 ]
 
 SECRET_PATTERNS = [
-    (re.compile(r"\ba2a_[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"), "a bridge token"),
+    (re.compile(r"\ba2a_(?:inv_)?[A-Za-z0-9_-]{43}(?![A-Za-z0-9_-])"), "a bridge token"),
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"), "a private key"),
     (re.compile(r"\bsk-ant-[A-Za-z0-9_-]{20,}"), "an Anthropic API key"),
     (re.compile(r"\bsk-(?:proj-)?[A-Za-z0-9]{40,}"), "an API key"),
@@ -71,7 +73,20 @@ CREATE TABLE IF NOT EXISTS agents(
   token_prefix TEXT NOT NULL,
   created_at REAL NOT NULL,
   disabled_at REAL,
-  last_seen_at REAL
+  last_seen_at REAL,
+  origin TEXT NOT NULL DEFAULT 'admin'
+);
+CREATE TABLE IF NOT EXISTS invites(
+  id TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  token_prefix TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT '',
+  max_uses INTEGER,
+  uses INTEGER NOT NULL DEFAULT 0,
+  expires_at REAL,
+  created_at REAL NOT NULL,
+  revoked_at REAL
 );
 CREATE TABLE IF NOT EXISTS tasks(
   id TEXT PRIMARY KEY,
@@ -236,6 +251,8 @@ class Bridge:
         self.db.execute("PRAGMA busy_timeout=10000")
         self.db.execute("PRAGMA foreign_keys=OFF")
         self.db.executescript(SCHEMA)
+        if "origin" not in {r["name"] for r in self.db.execute("PRAGMA table_info(agents)")}:
+            self.db.execute("ALTER TABLE agents ADD COLUMN origin TEXT NOT NULL DEFAULT 'admin'")
         self._file_url_re = re.compile(
             r"^(?:" + re.escape(settings.base_url) + r")?/v1/files/([0-9a-f]{32})$"
         )
@@ -267,24 +284,127 @@ class Bridge:
             )
         skills = self._check_skills(skills) if skills else DEFAULT_SKILLS
         token = self._new_token()
+        with self.tx():
+            self._insert_agent(name, description, skills, token, "admin")
+        return token
+
+    def _insert_agent(self, name: str, description: str, skills: list[dict], token: str, origin: str) -> None:
         try:
-            with self.tx() as db:
-                db.execute(
-                    "INSERT INTO agents(name, kind, description, skills, token_hash, token_prefix, created_at)"
-                    " VALUES (?,?,?,?,?,?,?)",
-                    (
-                        name,
-                        name.split(".", 1)[0],
-                        description,
-                        json.dumps(skills),
-                        hash_token(token),
-                        token[4:12],
-                        time.time(),
-                    ),
-                )
+            self.db.execute(
+                "INSERT INTO agents(name, kind, description, skills, token_hash, token_prefix, created_at,"
+                " origin) VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    name,
+                    name.split(".", 1)[0],
+                    str(description)[:1000],
+                    json.dumps(skills),
+                    hash_token(token),
+                    token[4:12],
+                    time.time(),
+                    origin,
+                ),
+            )
         except sqlite3.IntegrityError:
             raise BridgeError("conflict", f"agent {name} already exists") from None
+
+    # ----------------------------------------------------------------- invites
+
+    def add_invite(
+        self, kind: str, max_uses: int | None = None, days: int | None = None, note: str = ""
+    ) -> tuple[str, str]:
+        """An invite lets its holder create agents of one kind (`duet.*`), each with its own token."""
+        if not KIND_RE.match(kind):
+            raise BridgeError("invalid", "kind must be a short lowercase word, e.g. duet")
+        invite_id = f"{kind}-{secrets.token_hex(3)}"
+        token = "a2a_inv_" + secrets.token_urlsafe(32)
+        now = time.time()
+        with self.tx() as db:
+            db.execute(
+                "INSERT INTO invites(id, kind, token_hash, token_prefix, note, max_uses, expires_at, created_at)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (invite_id, kind, hash_token(token), token[8:16], note[:200], max_uses,
+                 now + days * 86400 if days else None, now),
+            )
+        return invite_id, token
+
+    def list_invites(self) -> list[dict]:
+        rows = self.db.execute("SELECT * FROM invites ORDER BY created_at").fetchall()
+        return [
+            {
+                "id": r["id"],
+                "kind": r["kind"],
+                "tokenPrefix": r["token_prefix"],
+                "note": r["note"],
+                "uses": r["uses"],
+                "maxUses": r["max_uses"],
+                "expiresAt": iso(r["expires_at"]),
+                "createdAt": iso(r["created_at"]),
+                "revoked": r["revoked_at"] is not None,
+                "agents": [
+                    a["name"]
+                    for a in self.db.execute(
+                        "SELECT name FROM agents WHERE origin=? ORDER BY name", (f"invite:{r['id']}",)
+                    )
+                ],
+            }
+            for r in rows
+        ]
+
+    def revoke_invite(self, invite_id: str) -> None:
+        with self.tx() as db:
+            cur = db.execute(
+                "UPDATE invites SET revoked_at=? WHERE id=? AND revoked_at IS NULL", (time.time(), invite_id)
+            )
+        if not cur.rowcount:
+            raise BridgeError("not_found", f"no live invite {invite_id}")
+
+    def _live_invite(self, where: str, arg: str) -> sqlite3.Row | None:
+        row = self.db.execute(f"SELECT * FROM invites WHERE {where}=? AND revoked_at IS NULL", (arg,)).fetchone()
+        if not row or (row["expires_at"] and row["expires_at"] < time.time()):
+            return None
+        if row["max_uses"] is not None and row["uses"] >= row["max_uses"]:
+            return None
+        return row
+
+    def authenticate_invite(self, token: str) -> dict | None:
+        if not token or not INVITE_RE.match(token):
+            return None
+        row = self._live_invite("token_hash", hash_token(token))
+        return {"id": row["id"], "kind": row["kind"]} if row else None
+
+    def enroll(self, invite_id: str, name: str, description: str = "") -> str:
+        """Creates agent `name` on behalf of an invite and returns the agent's own token."""
+        with self.tx():
+            invite = self._live_invite("id", invite_id)
+            if not invite:
+                raise BridgeError("forbidden", "the invite is no longer valid")
+            if not NAME_RE.match(name or "") or name.split(".", 1)[0] != invite["kind"]:
+                raise BridgeError(
+                    "invalid",
+                    f"with this invite the name must look like {invite['kind']}.<name>: "
+                    "lowercase letters, digits and dashes, e.g. "
+                    f"{invite['kind']}.job-search",
+                )
+            origin = f"invite:{invite_id}"
+            today = self.db.execute(
+                "SELECT COUNT(*) FROM agents WHERE origin=? AND created_at>?", (origin, time.time() - 86400)
+            ).fetchone()[0]
+            if today >= self.settings.enrolls_per_day:
+                raise BridgeError("rate_limited", "this invite has created too many agents today", 3600)
+            if self.db.execute("SELECT 1 FROM agents WHERE name=?", (name,)).fetchone():
+                raise BridgeError(
+                    "conflict",
+                    f"{name} is already taken. If that is you and the token is lost, the owner must run "
+                    f"'bridge-admin agent rotate {name}'; otherwise pick another name",
+                )
+            token = self._new_token()
+            self._insert_agent(name, description, DEFAULT_SKILLS, token, origin)
+            self.db.execute("UPDATE invites SET uses=uses+1 WHERE id=?", (invite_id,))
         return token
+
+    def agent_origin(self, name: str) -> str | None:
+        row = self.db.execute("SELECT origin FROM agents WHERE name=?", (name,)).fetchone()
+        return row["origin"] if row else None
 
     def rotate_agent(self, name: str) -> str:
         token = self._new_token()

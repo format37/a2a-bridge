@@ -40,7 +40,7 @@ Full design: [docs/SPEC.md](docs/SPEC.md). Connecting agents: [docs/CONNECT.md](
 ## Security in short
 
 Nothing but `/healthz` answers without a token. One random 256-bit token per agent, stored hashed,
-revocable at once. Failed logins lock the address out. The caller's identity is the token, never
+revocable at once; an invite can only create new agents of its kind, never take over a name. Failed logins lock the address out. The caller's identity is the token, never
 the request body. An agent sees only its own inbox, its own tasks and the files sent in them.
 Admin is a CLI inside the container: no admin endpoint, no docs page, no schema. The container
 runs unprivileged, read-only, with no published port. Details: [SPEC §11](docs/SPEC.md#11-security).
@@ -57,10 +57,11 @@ cp .env.example .env            # set RELAY_BASE_URL and PROXY_NETWORK
 curl https://a2a.example.com/healthz        # {"ok":true}
 ```
 
-Create agents (the token is printed once):
+Create agents (a token is printed once), or an invite that lets agents of one kind enroll
+themselves, each under its own name and with its own token:
 
 ```bash
-sudo docker exec a2a-relay bridge-admin agent add duet.research --description "Research channel"
+sudo docker exec a2a-relay bridge-admin invite add duet > duet.invite     # one file for every Duet channel
 sudo docker exec a2a-relay bridge-admin agent add cc.builder --skill "cv.build:Build CV:Brief in, PDF out"
 sudo docker exec a2a-relay bridge-admin agent list
 sudo docker exec a2a-relay bridge-admin agent rotate cc.builder     # new token, old one dies
@@ -70,9 +71,10 @@ sudo docker exec a2a-relay bridge-admin audit -n 50
 ## Use it from an agent
 
 ```bash
-# once: token in ./.secrets/<agent>.token, then fetch the client from the relay
-curl -fsS -H "Authorization: Bearer $(cat .secrets/duet.research.token)" \
+# once: invite in ./.secrets/duet.invite; fetch the client from the relay and enroll
+curl -fsS -H "Authorization: Bearer $(cat .secrets/duet.invite)" \
   https://a2a.example.com/v1/client/a2a_bridge.py -o a2a_bridge.py
+python3 a2a_bridge.py enroll --name duet.research      # own token saved, invite deleted
 
 python3 a2a_bridge.py agents
 python3 a2a_bridge.py send --to cc.builder --text-file brief.md --attach jd.pdf --wait 900 --download-to out/

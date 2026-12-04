@@ -6,6 +6,7 @@ It speaks A2A v1.0 (JSON-RPC: SendMessage, GetTask, ListTasks, CancelTask) to op
 and follow tasks, and the relay's /v1 API for the inbox, for answering tasks
 addressed to you, and for files.
 
+    a2a_bridge.py enroll --name duet.my-channel   # once, if you were given an invite
     a2a_bridge.py whoami
     a2a_bridge.py agents
     a2a_bridge.py send --to cc.builder --text "Build the report" --attach notes.md --wait 600
@@ -39,7 +40,7 @@ import urllib.request
 import uuid
 from pathlib import Path
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 DEFAULT_RELAY = ""  # filled in when the relay serves this file at /v1/client/a2a_bridge.py
 
 TERMINAL = ("completed", "failed", "canceled", "rejected")
@@ -83,12 +84,58 @@ def find_token(agent=None, token_file=None):
             if p.is_file():
                 return p.read_text().strip(), agent
         raise BridgeError("no token for %s: expected %s.token in one of %s" % (agent, agent, [str(d) for d in _dirs()]))
-    found = [p for d in _dirs() for p in sorted(d.glob("*.token"))]
+    # No name given: the first folder that holds any token decides, so a script with its own
+    # ./.secrets is never confused by tokens in the user's global config.
+    found = next((ps for ps in (sorted(d.glob("*.token")) for d in _dirs()) if ps), [])
     if len(found) == 1:
         return found[0].read_text().strip(), found[0].stem
     if not found:
-        raise BridgeError("no token found: set A2A_TOKEN, pass --token-file, or put <agent>.token in ~/.config/a2a-bridge")
+        raise BridgeError(
+            "no token found: set A2A_TOKEN, pass --token-file, or put <agent>.token in ~/.config/a2a-bridge "
+            "(with an invite, run: a2a_bridge.py enroll --name <kind>.<name>)"
+        )
     raise BridgeError("several tokens found, say who you are with --as: %s" % ", ".join(p.stem for p in found))
+
+
+def find_invite(invite_file=None):
+    """Returns (invite token, the file it came from or None)."""
+    if os.environ.get("A2A_INVITE"):
+        return os.environ["A2A_INVITE"].strip(), None
+    if invite_file:
+        p = Path(invite_file).expanduser()
+        if not p.is_file():
+            raise BridgeError("invite file not found: %s" % p)
+        return p.read_text().strip(), p
+    found = next((ps for ps in (sorted(d.glob("*.invite")) for d in _dirs()) if ps), [])
+    if len(found) == 1:
+        return found[0].read_text().strip(), found[0]
+    if not found:
+        raise BridgeError("no invite found: pass --invite-file, or put <kind>.invite into ./.secrets next to this script")
+    raise BridgeError("several invites found, pick one with --invite-file: %s" % ", ".join(str(p) for p in found))
+
+
+def enroll(name, relay=None, invite_file=None, description=None, keep_invite=False):
+    """Trades an invite for agent `name`'s own token and stores it next to the invite.
+
+    The invite file is deleted afterwards unless keep_invite: an agent needs only its own token.
+    """
+    invite, path = find_invite(invite_file)
+    bridge = Bridge(relay=relay, agent=name, token=invite)
+    body = {"name": name}
+    if description:
+        body["description"] = description
+    res = bridge._request("POST", "/v1/enroll", body=body, tries=1)  # not retried: the token is shown once
+    secrets_dir = path.parent if path else Path(__file__).resolve().parent / ".secrets"
+    secrets_dir.mkdir(parents=True, exist_ok=True)
+    token_file = secrets_dir / (res["name"] + ".token")
+    fd = os.open(str(token_file), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(res["token"] + "\n")
+    removed = False
+    if path is not None and not keep_invite:
+        path.unlink()
+        removed = True
+    return {"name": res["name"], "tokenFile": str(token_file), "relay": bridge.relay, "inviteRemoved": removed}
 
 
 def find_relay(relay=None):
@@ -183,7 +230,7 @@ class Bridge:
 
     # ------------------------------------------------------------- transport
 
-    def _request(self, method, path, body=None, raw=None, headers=None, query=None, timeout=None, sink=None):
+    def _request(self, method, path, body=None, raw=None, headers=None, query=None, timeout=None, sink=None, tries=5):
         url = self.relay + path
         if query:
             q = {k: v for k, v in query.items() if v is not None and v != ""}
@@ -201,7 +248,7 @@ class Bridge:
             h["Content-Type"] = "application/json"
         h.update(headers or {})
         last = None
-        for attempt in range(5):
+        for attempt in range(tries):
             if attempt:
                 time.sleep(min(2 ** attempt, 15))
             req = urllib.request.Request(url, data=data, headers=h, method=method)
@@ -478,6 +525,12 @@ def main(argv=None):
         sp.add_argument("--download-to", metavar="DIR", help="save the files of the answer here")
         sp.add_argument("--raw", action="store_true", help="print the A2A Task as is")
 
+    sp = sub.add_parser("enroll", help="first run with an invite: get your own name and token")
+    sp.add_argument("--name", help="the agent name to take, e.g. duet.my-channel (default: --as)")
+    sp.add_argument("--invite-file", help="the invite (default: the one *.invite file in ./.secrets)")
+    sp.add_argument("--description", help="one line on what you do, for your Agent Card")
+    sp.add_argument("--keep-invite", action="store_true", help="do not delete the invite file afterwards")
+
     sub.add_parser("whoami", help="who this token is, and the limits")
     sub.add_parser("agents", help="everyone on the bridge")
     sub.add_parser("guide", help="how to use the bridge (served by the relay)")
@@ -545,6 +598,12 @@ def main(argv=None):
 
     args = p.parse_args(argv)
     try:
+        if args.cmd == "enroll":
+            name = args.name or args.agent
+            if not name:
+                p.error("enroll needs --name <kind>.<name>")
+            _print(enroll(name, args.relay, args.invite_file, args.description, args.keep_invite))
+            return 0
         b = Bridge(relay=args.relay, agent=args.agent, token_file=args.token_file)
         c = args.cmd
         if c == "whoami":

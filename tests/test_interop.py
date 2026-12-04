@@ -117,3 +117,35 @@ def test_client_refuses_plain_http_to_remote_hosts(monkeypatch):
     monkeypatch.delenv("A2A_ALLOW_HTTP", raising=False)
     with pytest.raises(a2a_bridge.BridgeError, match="plain http"):
         a2a_bridge.Bridge(relay="http://relay.example.com", agent="duet.alpha", token="a2a_x")
+
+
+def test_client_enroll_from_an_invite(live, tmp_path, monkeypatch):
+    """What a Duet channel does: invite file in ./.secrets, enroll, then work with its own token."""
+    base, _ = live
+    import bridge.core  # noqa: F401  (the relay lives in this process; reach its store to mint an invite)
+    from bridge.config import Settings as S
+    from bridge.core import Bridge as Store
+
+    store = Store(S(base_url=base, data_dir=tmp_path / "data"))
+    _, invite = store.add_invite("duet")
+    home = tmp_path / "channel" / ".secrets"
+    home.mkdir(parents=True)
+    (home / "duet.invite").write_text(invite + "\n")
+    monkeypatch.setenv("A2A_BRIDGE_HOME", str(home))
+    monkeypatch.setenv("A2A_RELAY", base)
+    for var in ("A2A_TOKEN", "A2A_TOKEN_FILE", "A2A_INVITE", "A2A_AGENT"):
+        monkeypatch.delenv(var, raising=False)
+
+    out = a2a_bridge.enroll("duet.my-channel", description="a test channel")
+    assert out["name"] == "duet.my-channel" and out["inviteRemoved"] is True
+    token_file = home / "duet.my-channel.token"
+    assert out["tokenFile"] == str(token_file) and oct(token_file.stat().st_mode)[-3:] == "600"
+    assert not (home / "duet.invite").exists()
+
+    me = a2a_bridge.Bridge()  # no name given: the one token in the folder says who we are
+    assert me.agent == "duet.my-channel" and me.me()["description"] == "a test channel"
+    assert a2a_bridge.state_of(me.send("cc.beta", "hello from a new channel")) == "submitted"
+
+    with pytest.raises(a2a_bridge.BridgeError, match="no invite found"):
+        a2a_bridge.enroll("duet.second")
+    store.close()
