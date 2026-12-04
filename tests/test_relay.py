@@ -453,8 +453,8 @@ def test_invite_token_opens_nothing_else(client, bridge, duet, cc):
     h = {"Authorization": f"Bearer {invite}"}
     assert client.get("/v1/client/a2a_bridge.py", headers=h).status_code == 200  # bootstrap
     for path in ("/v1/me", "/v1/agents", "/v1/inbox", "/v1/guide", "/v1/files", "/agents/duet.alpha/.well-known/agent-card.json"):
-        assert client.get(path, headers=h).status_code == 401, path
-    assert client.post("/agents/duet.alpha/rpc", json={}, headers=h).status_code == 401
+        assert client.get(path, headers=h).status_code == 403, path
+    assert client.post("/agents/duet.alpha/rpc", json={}, headers=h).status_code == 403
     # an agent token is not an invite
     assert duet.post("/v1/enroll", {"name": "duet.clone"}).status_code == 403
     # and an invite travelling in a message is refused like any credential
@@ -488,3 +488,25 @@ def test_bad_invites_count_towards_lockout(client, settings):
     for _ in range(settings.auth_fail_limit):
         assert enroll(client, "a2a_inv_" + "x" * 43, "duet.x").status_code == 401
     assert enroll(client, "a2a_inv_" + "x" * 43, "duet.x").status_code == 429
+
+
+def test_invite_at_the_wrong_door_is_told_how_to_join(client, bridge, settings, duet):
+    """A channel that was handed only the invite file guesses at paths: it must learn the way in."""
+    invite_id, invite = bridge.add_invite("duet")
+    h = {"Authorization": f"Bearer {invite}"}
+    for method, path in (("GET", "/v1/join"), ("POST", "/v1/redeem"), ("GET", "/v1/enroll"), ("GET", "/v1/agents")):
+        r = client.request(method, path, headers=h)
+        assert r.status_code == 403 and r.json()["error"] == "invite_only", (method, path)
+        hint = r.json()["message"]
+        assert "/v1/enroll" in hint and "/v1/client/a2a_bridge.py" in hint and "duet.<your-name>" in hint
+        assert invite not in hint
+    # guessing with a real invite does not lock its holder out
+    for _ in range(settings.auth_fail_limit + 2):
+        client.get("/v1/join", headers=h)
+    assert enroll(client, invite, "duet.patient").status_code == 201
+    # anything that is not a live invite still gets the bare 401, with no hint to learn from
+    for bad in ("a2a_inv_" + "x" * 43, "a2a_" + "x" * 43, ""):
+        r = client.get("/v1/join", headers={"Authorization": f"Bearer {bad}"})
+        assert r.status_code == 401 and r.json() == {"error": "unauthorized"}
+    bridge.revoke_invite(invite_id)
+    assert client.get("/v1/join", headers=h).json() == {"error": "unauthorized"}

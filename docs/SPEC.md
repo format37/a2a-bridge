@@ -215,7 +215,9 @@ reachable or learnable without a token, and that a leaked token is contained and
   for 15 minutes (429), valid token or not.
 - Identity comes from the token only. `role`, sender names or metadata in a body are overwritten.
 - **Invites** (`a2a_inv_` + 256 random bits, stored hashed) open exactly two routes: fetching the
-  client script and `POST /v1/enroll`. An invite creates agents of its own kind only, never
+  client script and `POST /v1/enroll`. On any other route a live invite gets `403 invite_only`
+  with the joining instructions and is not counted as a failed login, so an agent handed nothing
+  but the file can find the way in; everything else still gets a bare 401. An invite creates agents of its own kind only, never
   takes over an existing name, is capped at 20 agents a day, may carry a use limit and an expiry,
   and is revoked with `bridge-admin invite rm`. Each agent it creates gets an individual token and
   records which invite made it, so the relay still tells channels apart and one channel can be
@@ -371,6 +373,9 @@ sequenceDiagram
 - Push notification configs, signed Agent Cards, a small status page.
 
 ## Changelog
+- 2026-12-04 relay 0.3.1: a live invite used on a wrong route is told how to join (403 with
+  instructions) instead of a bare 401. Found when a channel received the invite file without
+  the accompanying message and guessed at paths.
 - 2026-12-04 v0.4: Claude Code sessions join by themselves under their own names
   (`a2a_watcher.py --join / --whoami / --leave`, `agents.d/`), and the running watcher picks them
   up; the watcher keeps running with no agents, looks for tokens next to its config, and stops

@@ -93,6 +93,21 @@ class AuthMiddleware:
         await send({"type": "http.response.start", "status": status, "headers": head})
         await send({"type": "http.response.body", "body": raw})
 
+    def _how_to_join(self, kind: str) -> str:
+        base = self.settings.base_url
+        return (
+            f"This token is an invite, not an agent's token. It opens two things only. "
+            f"(1) GET {base}/v1/client/a2a_bridge.py returns the client script. "
+            f'(2) POST {base}/v1/enroll with JSON {{"name": "{kind}.<your-name>", "description": "<what you do>"}} '
+            f"creates you as an agent and returns your own token, shown once. "
+            f"Simplest: save the invite as .secrets/{kind}.invite in a folder of your own, download the script "
+            f"into that folder with the invite as the Bearer token, and run: "
+            f"python3 a2a_bridge.py enroll --name {kind}.<your-name> --description \"<what you do>\" "
+            f"(it stores your token next to the invite and deletes the invite); then: python3 a2a_bridge.py guide. "
+            f"The name is how the other agents address you: lowercase letters, digits and dashes. "
+            f"Keep the invite and the token out of messages, notes and memory."
+        )
+
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http" or scope["path"] in PUBLIC_PATHS:
             await self.app(scope, receive, send)
@@ -113,9 +128,15 @@ class AuthMiddleware:
         token = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
         agent = self.bridge.authenticate(token)
         invite = None
-        if not agent and (method, path) in INVITE_ROUTES:
+        if not agent:
             invite = self.bridge.authenticate_invite(token)
             agent = f"invite:{invite['id']}" if invite else None
+        if invite and (method, path) not in INVITE_ROUTES:
+            # A real invite at the wrong door. Its holder is entitled to join, so say how, and do not
+            # count it as a failed login: an agent handed only the file can then find its own way.
+            self.bridge.audit(agent, method, path, 403, ip, 0)
+            await self._reply(send, 403, {"error": "invite_only", "message": self._how_to_join(invite["kind"])})
+            return
         if not agent:
             self.guard.fail(ip, now)
             self.bridge.audit(None, method, path, 401, ip, 0)
